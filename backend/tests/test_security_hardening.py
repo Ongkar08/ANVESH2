@@ -242,13 +242,35 @@ def test_evidence_hash_cannot_be_changed():
 # ---------------------------------------------------------------------------
 # 13. Chain of Custody Append-Only
 # ---------------------------------------------------------------------------
-def test_chain_of_custody_append_only():
+def test_chain_of_custody_append_only(monkeypatch):
     """Activity timeline accumulates events chronologically without overwriting."""
-    activities = case_workflow_service.get_activities("ANV-SEC-999")
-    assert isinstance(activities, list)
-    # Verify baseline system milestones exist
-    system_acts = [a for a in activities if a.get("actor_type") == "SYSTEM"]
-    assert len(system_acts) >= 2
+    monkeypatch.setattr(supabase, "is_configured", lambda: False)
+    saved_cases = list(supabase._local_cache["cases"])
+    saved_acts = list(supabase._local_cache["case_activities"])
+    try:
+        supabase._local_cache["cases"] = [dict(MOCK_SEC_CASE)]
+        supabase._local_cache["case_activities"] = []
+
+        initial = case_workflow_service.get_activities("ANV-SEC-999")
+        assert isinstance(initial, list)
+        # Verify baseline system milestones exist
+        system_acts = [a for a in initial if a.get("actor_type") == "SYSTEM"]
+        assert len(system_acts) >= 2
+
+        case_workflow_service.record_activity(
+            case_id="ANV-SEC-999",
+            event_type="NOTE_ADDED",
+            actor="SOC-ANALYST-1",
+            actor_type="ANALYST",
+            title="Initial Triage Note",
+            description="Verified SPF/DKIM failure alignment"
+        )
+        updated = case_workflow_service.get_activities("ANV-SEC-999")
+        assert len(updated) == len(initial) + 1
+        assert all(ev["id"] in {a["id"] for a in updated} for ev in initial)
+    finally:
+        supabase._local_cache["cases"] = saved_cases
+        supabase._local_cache["case_activities"] = saved_acts
 
 
 # ---------------------------------------------------------------------------

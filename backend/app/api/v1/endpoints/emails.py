@@ -514,7 +514,9 @@ async def analyze_email(
         "created_at": created_at
     }
     created_case = supabase.insert("cases", case_row)
-    case_db_id = created_case.get("id") if created_case else str(uuid.uuid4())
+    case_db_id = (created_case.get("id") if created_case else None) or str(uuid.uuid4())
+    if isinstance(created_case, dict) and not created_case.get("id"):
+        created_case["id"] = case_db_id
 
     # Persist Email
     email_row = {

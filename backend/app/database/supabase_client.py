@@ -1,4 +1,5 @@
 import time
+import uuid
 import logging
 from typing import List, Dict, Any, Optional
 import httpx
@@ -124,61 +125,68 @@ class SupabaseClient:
     def count(self, table: str, filters: Optional[Dict[str, str]] = None) -> int:
         return len(self.query(table, filters=filters))
 
+    def _store_local_row(self, table: str, row: Dict[str, Any], assign_id: bool = True) -> Dict[str, Any]:
+        """Caches a row in _local_cache, generating an offline UUID primary key when missing."""
+        cached = dict(row)
+        if assign_id and not cached.get("id"):
+            cached["id"] = str(uuid.uuid4())
+        if table in self._local_cache:
+            self._local_cache[table].insert(0, cached)
+        return cached
+
     def insert(self, table: str, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Inserts a single row into Supabase and returns the created record."""
-        # Always track in local cache so analyzed data is immediately visible in UI
-        if table in self._local_cache:
-            self._local_cache[table].insert(0, row)
-
         now = time.time()
         if table in self._missing_tables and now < self._missing_tables[table]:
-            return row
+            return self._store_local_row(table, row)
 
         if not self.is_configured():
-            return row
-            
+            return self._store_local_row(table, row)
+
         try:
             r = self._client.post(f"{self.rest_url}/{table}", headers=self.headers, json=row)
             if r.status_code in (200, 201):
                 res = r.json()
-                return res[0] if isinstance(res, list) and len(res) > 0 else res
+                created = res[0] if isinstance(res, list) and len(res) > 0 else res
+                if isinstance(created, dict):
+                    self._store_local_row(table, created, assign_id=False)
+                return created
             elif r.status_code in (404, 400):
                 self._missing_tables[table] = now + 600.0
-                return row
-            return row
+                return self._store_local_row(table, row)
+            return self._store_local_row(table, row)
         except Exception as e:
             logger.warning(f"Supabase insert error on {table}: {e}")
-            return row
+            return self._store_local_row(table, row)
 
     def insert_batch(self, table: str, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Batch inserts multiple rows in a single HTTP request for high-performance observable ingestion."""
         if not rows:
             return []
 
-        # Always track in local cache
-        if table in self._local_cache:
-            for row in reversed(rows):
-                self._local_cache[table].insert(0, row)
-
         now = time.time()
         if table in self._missing_tables and now < self._missing_tables[table]:
-            return rows
+            return [self._store_local_row(table, r) for r in reversed(rows)][::-1]
 
         if not self.is_configured():
-            return rows
+            return [self._store_local_row(table, r) for r in reversed(rows)][::-1]
 
         try:
             r = self._client.post(f"{self.rest_url}/{table}", headers=self.headers, json=rows)
             if r.status_code in (200, 201):
                 res = r.json()
-                return res if isinstance(res, list) else rows
+                created_rows = res if isinstance(res, list) else rows
+                for cr in reversed(created_rows):
+                    if isinstance(cr, dict):
+                        self._store_local_row(table, cr, assign_id=False)
+                return created_rows
             elif r.status_code in (404, 400):
                 self._missing_tables[table] = now + 600.0
-                return rows
-            return rows
+                return [self._store_local_row(table, row) for row in reversed(rows)][::-1]
+            return [self._store_local_row(table, row) for row in reversed(rows)][::-1]
         except Exception as e:
             logger.warning(f"Supabase insert_batch error on {table}: {e}")
-            return rows
+            return [self._store_local_row(table, row) for row in reversed(rows)][::-1]
 
     def update(self, table: str, match_col: str, match_val: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Updates matching rows in Supabase and local cache."""
